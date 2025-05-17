@@ -1,0 +1,178 @@
+/************************************************************
+ *  Apple Abroad Solutions – Client Intake Form  v2.5
+ *  Google Apps Script  (stand-alone)
+ *  —  No visible LeadID field  —
+ ************************************************************/
+
+const FORM_TITLE  = 'APPLE Abroad – Client Intake Form';
+const WEBHOOK_URL = 'https://hooks.make.com/REPLACE_ME';    // ← your webhook
+
+/* ------- File-upload capability test (Workspace vs personal) ------- */
+function canAddFileUpload () {
+  try {
+    const tmp = FormApp.create('TMP_UPLOAD_CHECK');
+    tmp.addFileUploadItem();
+    DriveApp.getFileById(tmp.getId()).setTrashed(true);
+    return true;
+  } catch (_) { return false; }
+}
+const HAS_FILE_UPLOAD = canAddFileUpload();
+
+/* ------- constants ------- */
+const QUALS   = ['10th','12th','Diploma','Bachelor\'s','Master\'s','PhD'];
+const COUNTRIES = ['Canada','Australia','United Kingdom','United States','Europe','Other'];
+const PURPOSES  = ['Study Visa','Work Permit','Permanent Residence (PR)',
+                   'Visitor Visa','IELTS Coaching','PTE Coaching','Other'];
+const SCOREPARTS = ['Listening','Reading','Writing','Speaking','Overall'];
+
+/* ========================================================= */
+function setup () {
+  const form = getOrCreateForm();
+  if (!ScriptApp.getProjectTriggers()
+        .some(t => t.getHandlerFunction() === 'onFormSubmit')) {
+    ScriptApp.newTrigger('onFormSubmit')
+             .forForm(form)
+             .onFormSubmit()
+             .create();
+  }
+  Logger.log('✅ Form ready → ' + form.getPublishedUrl());
+}
+
+/* ========================================================= */
+function getOrCreateForm () {
+  const it = DriveApp.getFilesByName(FORM_TITLE);
+  if (it.hasNext()) return FormApp.openById(it.next().getId());
+
+  const form = FormApp.create(FORM_TITLE)
+        .setDescription('Please complete all ★ fields. We’ll respond within 24 h.')
+        .setProgressBar(true)
+        .setAllowResponseEdits(true)
+        .setLimitOneResponsePerUser(false);
+
+  buildForm(form);
+  return form;
+}
+
+/* ========================================================= */
+function buildForm (form) {
+  /* helpers */
+  const regexVal = (re,msg)=>FormApp.createTextValidation().requireTextMatchesPattern(re).setHelpText(msg).build();
+  const phoneVAL = regexVal('^(\\+?\\d[\\d\\s]{6,14}\\d)$','Digits only, “+” optional');
+  const yearVAL  = FormApp.createTextValidation().requireNumberBetween(1900,2035).setHelpText('Year like 2025').build();
+  const scoreVAL = FormApp.createTextValidation().requireNumberBetween(0,9).setHelpText('0 – 9').build();
+  const addShort=(t,r=true,v=null)=>{const i=form.addTextItem().setTitle(t).setRequired(r); if(v)i.setValidation(v); };
+  const addPage = t=>form.addPageBreakItem().setTitle(t);
+
+  /* 1 – Personal */
+  addPage('1 ▸ Personal');
+  addShort('FullName ★');
+  addShort('Phone ★',true,phoneVAL);
+  addShort('Email');
+  form.addDateItem().setTitle('DateOfBirth ★').setRequired(true);
+  addShort('Nationality ★');
+
+  /* 2 – Address */
+  addPage('2 ▸ Address');
+  ['Street','City','State','CountryResidence'].forEach(f=>addShort(`${f} ★`));
+  addShort('WhatsAppAlt',false,phoneVAL);
+
+  /* 3 – Education */
+  addPage('3 ▸ Education');
+  form.addListItem().setTitle('HighestQualification ★').setChoiceValues(QUALS).setRequired(true);
+  addShort('InstitutionName ★');
+  addShort('YearOfCompletion ★',true,yearVAL);
+  addShort('CurrentOccupation');
+
+  /* 4 – English test */
+  addPage('4 ▸ English Test');
+  const testItem=form.addMultipleChoiceItem().setTitle('TestTaken ★')
+      .setChoiceValues(['IELTS','PTE','TOEFL','Duolingo','Not Attempted']).setRequired(true);
+
+  const scorePage=form.addPageBreakItem().setTitle('4A ▸ Test Scores');
+  SCOREPARTS.forEach(p=>addShort(`${p}Score`,false,scoreVAL));
+
+  const uploadPage=form.addPageBreakItem().setTitle('5 ▸ Uploads');
+  if(typeof testItem.setGoToSectionBasedOnAnswer==='function'){testItem.setGoToSectionBasedOnAnswer(true);}
+  testItem.getChoices().forEach(c=>c.setGoToPage(c.getValue()==='Not Attempted'?uploadPage:scorePage));
+
+  /* 5 – Uploads / link fields */
+  if(HAS_FILE_UPLOAD){
+    const MB=1024*1024;
+    form.addFileUploadItem().setTitle('PassportScan ★').setHelpText('PDF/JPG/PNG • max 10 MB')
+        .setRequired(true).setMaxFileSize(10*MB).setMaxFiles(1);
+    form.addFileUploadItem().setTitle('LanguageTestReport').setMaxFileSize(10*MB).setMaxFiles(1);
+    form.addFileUploadItem().setTitle('AcademicTranscripts').setMaxFileSize(10*MB).setMaxFiles(5);
+    form.addFileUploadItem().setTitle('OfferLetter').setMaxFileSize(10*MB).setMaxFiles(1);
+  }else{
+    ['PassportScanLink ★','LanguageTestReportLink','AcademicTranscriptsLink','OfferLetterLink']
+      .forEach(t=>form.addParagraphTextItem().setTitle(t).setRequired(t.includes('★')));
+  }
+
+  /* 6 – Service */
+  addPage('6 ▸ Service');
+  form.addMultipleChoiceItem().setTitle('Purpose ★').setChoiceValues(PURPOSES).setRequired(true);
+  form.addCheckboxItem().setTitle('DestinationCountry ★').setChoiceValues(COUNTRIES).setRequired(true);
+  form.addDateItem().setTitle('IntendedTravelDate');
+  form.addMultipleChoiceItem().setTitle('HowHeard')
+      .setChoiceValues(['Friend','Website','Social Media','Seminar','Other']);
+
+  /* 7 – Checklist */
+  addPage('7 ▸ Checklist');
+  form.addCheckboxGridItem().setTitle('ChecklistStatus ★').setRequired(true)
+      .setRows(['Passport','LanguageReport','Certificates','SOP','Offer/LOA'])
+      .setColumns(['Submitted','Pending','N/A']);
+
+  /* 8 – Comments & consent */
+  addPage('8 ▸ Notes & Consent');
+  form.addParagraphTextItem().setTitle('Comments');
+  form.addCheckboxItem().setTitle('Consent ★')
+      .setChoiceValues(['I confirm that the information is accurate and allow Apple Abroad to contact me.'])
+      .setRequired(true);
+}
+
+/* =========================================================
+ *  Trigger – on each submission
+ * ========================================================= */
+function onFormSubmit(e){
+  try{
+    const r=e.response;
+    const data=responseToObj(r);
+
+    /* create internal ID + human reference */
+    const id=Utilities.getUuid().slice(0,8);
+    data.LeadID=id;
+    data.Reference=`AAS-${id.toUpperCase()}`;
+
+    /* folder */
+    const safe=(data.FullName||'NoName').replace(/\s+/g,'_');
+    const folder=DriveApp.createFolder(`${id}-${safe}`);
+
+    if(HAS_FILE_UPLOAD){
+      r.getItemResponses().forEach(ir=>{
+        if(ir.getItem().getType()===FormApp.ItemType.FILE_UPLOAD){
+          ir.getResponse().forEach(fid=>DriveApp.getFileById(fid).moveTo(folder));
+        }
+      });
+    }
+
+    data.DocFolder=folder.getUrl();
+    data.ResponseURL=r.getEditResponseUrl();
+
+    UrlFetchApp.fetch(WEBHOOK_URL,{
+      method:'post',
+      contentType:'application/json',
+      payload:JSON.stringify(data),
+      muteHttpExceptions:true
+    });
+
+  }catch(err){Logger.log('❌ onFormSubmit error: '+err);}
+}
+
+/* helper */
+function responseToObj(resp){
+  const o={};
+  resp.getItemResponses().forEach(ir=>{
+    o[ir.getItem().getTitle().replace(/[★\s]/g,'')]=ir.getResponse();
+  });
+  return o;
+}
